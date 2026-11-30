@@ -866,7 +866,7 @@ function renderEquipesEditor() {
       $("#edit-data-conferencia")?.value.trim() || appData.data_conferencia;
 
     renderAll();
-    alert("Dados gerais atualizados. Clique em Exportar JSON para salvar o arquivo.");
+    alert("Dados gerais atualizados nesta sessão.");
   });
 
   $$(".save-sector-config").forEach(button => {
@@ -879,7 +879,7 @@ function renderEquipesEditor() {
       sector.total_turno = Number($(`[data-sector-shift="${index}"]`)?.value || 0);
 
       renderAll();
-      alert("Dados do setor atualizados. Clique em Exportar JSON para salvar o arquivo.");
+      alert("Dados do setor atualizados.");
     });
   });
 
@@ -1079,46 +1079,6 @@ function addEmployeeFromForm(event) {
   form.reset();
 }
 
-function exportJson() {
-  if (!appData) return;
-
-  const blob = new Blob(
-    [JSON.stringify(appData, null, 2)],
-    { type: "application/json;charset=utf-8" }
-  );
-
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-
-  link.href = url;
-  link.download = `dados-equipes-${new Date().toISOString().slice(0, 10)}.json`;
-
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-
-  URL.revokeObjectURL(url);
-}
-
-async function importJsonFile(file) {
-  if (!file) return;
-
-  try {
-    const text = await file.text();
-    const imported = JSON.parse(text);
-
-    validateData(imported);
-
-    appData = imported;
-    renderAll();
-
-    alert("Dados importados com sucesso.");
-  } catch (error) {
-    console.error(error);
-    alert(`Não foi possível importar o JSON: ${error.message}`);
-  }
-}
-
 function validateData(data) {
   if (!data || !Array.isArray(data.equipes)) {
     throw new Error(
@@ -1192,13 +1152,6 @@ function bindEvents() {
 
     saveMachineSettings();
     renderLayout();
-  });
-
-  $("#export-json-btn")?.addEventListener("click", exportJson);
-
-  $("#import-json-input")?.addEventListener("change", event => {
-    importJsonFile(event.target.files?.[0]);
-    event.target.value = "";
   });
 
   $("#search-colab")?.addEventListener("input", event => {

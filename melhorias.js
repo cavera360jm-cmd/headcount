@@ -1,11 +1,11 @@
 /* ============================================================
    MELHORIAS DO SIMULADOR — carregar DEPOIS do app.js
-   - Marcar falta/presença por pessoa (salvo no navegador)
+   - Marcar falta/presença por pessoa
    - Alocação atômica: grupo só consome operador/assistente se a máquina roda
    - Operador Líder cobre 1 vaga de operador OU assistente
-   - Fila de prioridade com ▲▼ / 📌 liberar / ⛔ parar e botão de maximizar
+   - MÁQUINAS VINCULADAS: TF 6 e TF 7 rodam sempre juntas (CFG.T.links)
+   - Fila de prioridade: arrastar, ▲▼, ⤒ topo, 📌 liberar, ⛔ parar, ⚡ maximizar
    - Simulação da Extrusão (regras deduzidas — ajuste em CFG.E)
-   - Contador por equipe nas abas e botão "Copiar resumo"
    ============================================================ */
 "use strict";
 (() => {
@@ -44,6 +44,7 @@
     if (!window.CLOUD) { faltas.clear(); (d.faltas || []).forEach(n => faltas.add(n)); }
     const e = d.ext?.[selectedTeam];
     if (e) { extPrio = { ...extPrio, ...e.prio }; extMode = { ...extMode, ...e.mode }; }
+    normAll();
   };
 
   // Falta marcada hoje = indisponível (vale para simulador e dashboard)
@@ -61,7 +62,8 @@
       pk: id => Number(machinePackers[id]),
       groups: () => CONFIG.machineGroups.map(g => ({ m: g.machines, op: g.operators, ass: g.assistants, fork: 0 })),
       fixed: () => ({ emb: getSelectedOptions().reserveMills ? CONFIG.millWorkers : 0 }),
-      prio: () => priorities, mode: () => machineModes
+      prio: () => priorities, mode: () => machineModes,
+      links: [[6, 7]] // TF 6 e TF 7 sempre rodam (ou param) juntas
     },
     E: { // DEDUZIDO da aba CONFIG da planilha — confirmar
       sector: "EXTRUSÃO", mk: "EXT",
@@ -77,14 +79,52 @@
         { m: [3, 4], op: 1, ass: 1, fork: 1 }
       ],
       fixed: () => ({ ass: 1, fork: 1 }), // densificadora + empilhadeira
-      prio: () => extPrio, mode: () => extMode
+      prio: () => extPrio, mode: () => extMode,
+      links: []
     }
   };
   const RL = { emb: "embalador", op: "operador", ass: "assistente", fork: "empilhadeira" };
 
+  /* ---------- Unidades (máquinas vinculadas formam uma só unidade) ---------- */
+  const unitOf = (sc, id) => (CFG[sc].links || []).find(l => l.includes(id)) || [id];
+
+  function unitsOf(sc) {
+    const seen = new Set(), out = [];
+    CFG[sc].ids().forEach(id => {
+      if (seen.has(id)) return;
+      const u = unitOf(sc, id);
+      u.forEach(x => seen.add(x));
+      out.push(u);
+    });
+    return out;
+  }
+
+  const unitRank = (sc, u) => Math.min(...u.map(i => Number(CFG[sc].prio()[i])));
+  const sortedUnits = sc => unitsOf(sc).sort((a, b) => unitRank(sc, a) - unitRank(sc, b));
+
+  function setOrder(sc, units) {
+    const p = CFG[sc].prio();
+    let k = 1;
+    units.forEach(u => u.forEach(i => { p[i] = k++; }));
+  }
+
+  // Garante que as máquinas vinculadas tenham o mesmo modo
+  function normMode(sc) {
+    const m = CFG[sc].mode();
+    (CFG[sc].links || []).forEach(l => {
+      const v = l.some(i => m[i] === "off") ? "off" : l.some(i => m[i] === "on") ? "on" : "auto";
+      l.forEach(i => { m[i] = v; });
+    });
+  }
+  // Garante prioridades 1..N sem buracos e com vinculadas lado a lado
+  const normAll = () => ["T", "E"].forEach(sc => { normMode(sc); setOrder(sc, sortedUnits(sc)); });
+
+  const setMode = (sc, id, v) => { const m = CFG[sc].mode(); unitOf(sc, id).forEach(i => { m[i] = v; }); };
+
   /* ---------- Motor de alocação ---------- */
   function runSim(team, sc) {
     const C = CFG[sc], opt = getSelectedOptions();
+    normMode(sc);
     const staff = getEmployees(team, C.sector).filter(isCountedInHeadcount);
     const people = [], pool = {}, have = {};
     for (const r in C.roles) {
@@ -103,17 +143,27 @@
       if (fixedCrew[r].length < fx[r]) short[r] = fx[r] - fixedCrew[r].length;
     }
 
-    const groups = C.groups(), gCrew = {}, prio = C.prio(), mode = C.mode(), res = {};
-    const order = [...C.ids()].sort((a, b) =>
-      ((mode[a] === "on" ? 0 : 1) - (mode[b] === "on" ? 0 : 1)) || prio[a] - prio[b]);
+    const groups = C.groups(), gCrew = {}, mode = C.mode(), res = {};
+    const giOf = id => groups.findIndex(g => g.m.includes(id));
+    const uMode = u => u.some(i => mode[i] === "off") ? "off" : u.some(i => mode[i] === "on") ? "on" : "auto";
 
-    for (const id of order) {
-      const m = res[id] = { id, name: `${C.mk} ${id}`, mode: mode[id], running: false, reason: "" };
-      if (mode[id] === "off") { m.reason = "Parada definida manualmente"; continue; }
+    // Ordem de execução: liberadas (📌) primeiro, depois por prioridade
+    const order = sortedUnits(sc).sort((a, b) =>
+      ((uMode(a) === "on" ? 0 : 1) - (uMode(b) === "on" ? 0 : 1)) || unitRank(sc, a) - unitRank(sc, b));
 
-      const gi = groups.findIndex(g => g.m.includes(id)), g = groups[gi];
-      const need = { emb: C.pk(id) };
-      if (!gCrew[gi]) ["op", "ass", "fork"].forEach(r => { if (g[r]) need[r] = g[r]; });
+    for (const u of order) {
+      const label = u.map(i => `${C.mk} ${i}`).join(" + ");
+      u.forEach(id => { res[id] = { id, name: `${C.mk} ${id}`, mode: mode[id], linked: u.length > 1, running: false, reason: "" }; });
+
+      if (uMode(u) === "off") {
+        u.forEach(id => { res[id].reason = u.length > 1 ? `Parada manual (${label} param juntas)` : "Parada definida manualmente"; });
+        continue;
+      }
+
+      const gis = [...new Set(u.map(giOf))];
+      const fresh = gis.filter(gi => !gCrew[gi]);
+      const need = { emb: u.reduce((s, id) => s + C.pk(id), 0) };
+      fresh.forEach(gi => ["op", "ass", "fork"].forEach(r => { if (groups[gi][r]) need[r] = (need[r] || 0) + groups[gi][r]; }));
 
       const miss = []; let cover = null;
       for (const r in need) {
@@ -122,14 +172,29 @@
         if (d === 1 && (r === "op" || r === "ass") && lead && !cover) cover = r; // líder cobre 1 vaga
         else miss.push(`${d} ${RL[r]}(es)`);
       }
-      if (miss.length) { m.reason = "Faltam " + miss.join(" + "); continue; }
+      if (miss.length) {
+        const why = "Faltam " + miss.join(" + ") + (u.length > 1 ? ` (${label} rodam juntas)` : "");
+        u.forEach(id => { res[id].reason = why; });
+        continue;
+      }
 
-      // Só aqui os recursos são consumidos (alocação atômica)
-      gCrew[gi] = gCrew[gi] || {};
-      m.emb = [];
-      for (const r in need) { const a = take(r, need[r]); if (r === "emb") m.emb = a; else gCrew[gi][r] = a; }
-      if (cover) { gCrew[gi][cover].push(lead); used.add(lead.nome); lead = null; }
-      Object.assign(m, { running: true, reason: "Mão de obra disponível", group: gCrew[gi] });
+      // Só aqui os recursos são consumidos (alocação atômica, para a unidade inteira)
+      fresh.forEach(gi => {
+        gCrew[gi] = {};
+        ["op", "ass", "fork"].forEach(r => { if (groups[gi][r]) gCrew[gi][r] = take(r, groups[gi][r]); });
+      });
+      if (cover) {
+        const alvo = fresh.find(gi => groups[gi][cover]);
+        gCrew[alvo][cover].push(lead); used.add(lead.nome); lead = null;
+      }
+      u.forEach(id => {
+        Object.assign(res[id], {
+          running: true,
+          reason: u.length > 1 ? `Mão de obra disponível (${label} juntas)` : "Mão de obra disponível",
+          emb: take("emb", C.pk(id)),
+          group: gCrew[giOf(id)]
+        });
+      });
     }
 
     const need = { emb: 0, op: 0, ass: 0, fork: 0 };
@@ -142,8 +207,9 @@
     });
 
     const machines = C.ids().map(i => res[i]);
+    const units = sortedUnits(sc).map(u => u.map(i => res[i]));
     return {
-      team, sc, C, machines, total: machines.length, run: machines.filter(m => m.running).length,
+      team, sc, C, machines, units, total: machines.length, run: machines.filter(m => m.running).length,
       need, have, short, fixedCrew, used, people, left: pool,
       leadAvail: have.lead || 0, leadUsed: Boolean(opt.leaderBackup && have.lead && !lead)
     };
@@ -165,39 +231,53 @@
 
   const nextMode = m => (m === "auto" ? "on" : m === "on" ? "off" : "auto");
 
-  /* Painel: fila de prioridade (esquerda) + layout verde/vermelho (direita) */
+  /* Painel: fila de prioridade + layout verde/vermelho */
   function machinePanel(r, sc) {
-    const list = sortedByPriority(r), isT = sc === "T";
-    const btn = (act, m, txt, title, cls = "", dis = false) =>
-      `<button type="button" class="q-btn ${cls}" data-act="${act}" data-sc="${sc}" data-id="${m.id}" title="${title}" ${dis ? "disabled" : ""}>${txt}</button>`;
-    const rows = list.map((m, i) => `
-      <div class="q-row ${m.running ? "ok" : "no"}">
-        <span class="q-rank">${i + 1}</span>
-        <div class="q-main"><b>${m.name}</b> ${m.running ? "🟢" : "🔴"}<small>${escapeHtml(m.reason)}</small></div>
-        ${isT ? `<select class="packers-select q-pk" data-packers="${m.id}" title="Embaladores necessários">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${Number(machinePackers[m.id]) === n ? "selected" : ""}>${n} emb.</option>`).join("")}</select>` : ""}
-        ${btn("up", m, "▲", "Subir prioridade", "", i === 0)}
-        ${btn("down", m, "▼", "Descer prioridade", "", i === list.length - 1)}
-        ${btn("pin", m, "📌", "Liberar para operar (passa na frente)", m.mode === "on" ? "is-on" : "")}
-        ${btn("stop", m, "⛔", "Parada manual", m.mode === "off" ? "is-off" : "")}
-      </div>`).join("");
+    const isT = sc === "T", n = r.units.length;
+    const btn = (act, id, txt, title, cls = "", dis = false, pressed = false) =>
+      `<button type="button" class="q-btn ${cls}" data-act="${act}" data-sc="${sc}" data-id="${id}" title="${title}" aria-label="${title}" aria-pressed="${pressed}" ${dis ? "disabled" : ""}>${txt}</button>`;
+
+    let rank = 0;
+    const rows = r.units.flatMap((u, i) => u.map(machine => {
+      const linked = u.length > 1;
+      const partner = linked ? u.find(m => m.id !== machine.id)?.name : "";
+      const currentRank = ++rank;
+      const pks = isT ? `<label class="q-pk-l">Embaladores
+          <select class="packers-select q-pk" data-packers="${machine.id}" aria-label="Embaladores necessários em ${machine.name}">${[1, 2, 3, 4, 5].map(k =>
+            `<option value="${k}" ${Number(machinePackers[machine.id]) === k ? "selected" : ""}>${k} emb.</option>`).join("")}</select></label>` : "";
+      return `
+      <div class="q-row ${machine.running ? "ok" : "no"} ${machine.mode === "on" ? "is-pinned" : ""} ${machine.mode === "off" ? "is-stopped" : ""}" role="listitem" aria-label="Prioridade ${currentRank}: ${machine.name}${linked ? `, opera junto com ${partner}` : ""}" draggable="true" data-unit="${machine.id}" data-sc="${sc}">
+        <span class="q-handle" title="Arraste para reordenar">⠿</span>
+        <span class="q-rank">${currentRank}</span>
+        <div class="q-main"><b>${machine.name}</b> ${linked ? `<span class="q-link" title="Opera sempre junto com ${partner}">🔗 com ${partner}</span>` : ""} ${machine.running ? "🟢" : "🔴"}<small>${escapeHtml(machine.reason)}</small></div>
+        <div class="q-pks">${pks}</div>
+        ${btn("top", machine.id, "⤒", "Mover para o topo da fila", "", i === 0)}
+        ${btn("up", machine.id, "▲", "Subir prioridade", "", i === 0)}
+        ${btn("down", machine.id, "▼", "Descer prioridade", "", i === n - 1)}
+        ${btn("pin", machine.id, "📌", "Liberar para operar (passa na frente)", machine.mode === "on" ? "is-on" : "", false, machine.mode === "on")}
+        ${btn("stop", machine.id, "⛔", "Parada manual", machine.mode === "off" ? "is-off" : "", false, machine.mode === "off")}
+      </div>`;
+    })).join("");
+
     const tiles = r.C.ids().map(id => r.machines.find(x => x.id === id)).map(m => `
-      <div class="tile ${m.running ? "ok" : "no"}" data-act="cycle" data-sc="${sc}" data-id="${m.id}" title="Clique: automático → liberar → parar">
-        <div class="tile-h"><b>${m.name}</b><span>${m.mode === "on" ? "📌 " : m.mode === "off" ? "⛔ " : ""}${m.running ? "🟢" : "🔴"}</span></div>
+      <div class="tile ${m.running ? "ok" : "no"} ${m.linked ? "linked" : ""}" data-act="cycle" data-sc="${sc}" data-id="${m.id}" title="Clique: automático → liberar → parar${m.linked ? " (afeta o par vinculado)" : ""}">
+        <div class="tile-h"><b>${m.name}${m.linked ? " 🔗" : ""}</b><span>${m.mode === "on" ? "📌 " : m.mode === "off" ? "⛔ " : ""}${m.running ? "🟢" : "🔴"}</span></div>
         ${m.running ? crewHtml(m) : `<small class="tile-reason">${escapeHtml(m.reason)}</small>`}
       </div>`).join("");
+
     return `<div class="sim-wrap">
-      <section class="sim-queue">
-        <h4 class="chip-title" style="margin-top:0">Fila de prioridade</h4>${rows}
+      <section class="sim-queue" aria-label="Fila de prioridade das máquinas">
+        <h4 class="chip-title" style="margin-top:0">Fila de prioridade</h4>
+        <small class="q-help">Arraste as linhas ou use os botões. TF 6 e TF 7 aparecem separadas, mas prioridade e parada manual afetam as duas. A máquina de cima é atendida primeiro.</small>
+        <div class="q-list" role="list">${rows}</div>
         <button type="button" class="btn btn-outline btn-sm q-opt" data-act="optimize" data-sc="${sc}">⚡ Maximizar máquinas rodando</button>
       </section>
       <section class="sim-tiles">
         <h4 class="chip-title" style="margin-top:0">Layout — ${r.C.sector} · Equipe ${r.team}</h4>
         <div class="tile-grid">${tiles}</div>
-        <small class="tile-hint">Clique na máquina: automático → 📌 liberar → ⛔ parar. 📌 passa na frente da fila; ⛔ libera as pessoas para as outras.</small>
+        <small class="tile-hint">Clique na máquina: automático → 📌 liberar → ⛔ parar. 📌 passa na frente da fila; ⛔ libera as pessoas para as outras.${isT ? " TF 6 e TF 7 sempre rodam juntas." : ""}</small>
       </section></div>`;
   }
-
-  const sortedByPriority = r => [...r.machines].sort((a, b) => r.C.prio()[a.id] - r.C.prio()[b.id]);
 
   const STC = st => ({ ativo: "st-ativo", "em experiencia": "st-exp", pcd: "st-pcd", "alerta de faltas": "st-alerta",
     treinamento: "st-trein", ferias: "st-ferias", "operador lider": "st-lider" })[normalize(st)] || "st-outro";
@@ -235,7 +315,7 @@
       <strong class="resource-card-value">${v}</strong><small>${d}</small></article>`).join("") + `
       <div class="redistribution-note">
         <strong>Redistribuição automática de mão de obra</strong>
-        <span>Parada manual libera as pessoas da máquina para as demais, por prioridade. Máquinas “Liberadas” passam na frente, mas só rodam se houver gente. Use ▲▼ na fila de prioridade, 📌 para liberar e ⛔ para parar.</span>
+        <span>Parada manual libera as pessoas da máquina para as demais, por prioridade. Máquinas “Liberadas” passam na frente, mas só rodam se houver gente. TF 6 e TF 7 são tratadas como um par: rodam, param e mudam de posição juntas.</span>
         <small>Líder ${lider} · ${r.left.emb.length} embalador(es) livre(s) após a alocação${r.short.emb ? ` · faltam ${r.short.emb} para os moinhos` : ""}.</small>
       </div>
       <div class="redistribution-note people-panel">
@@ -289,34 +369,50 @@
       </article>`).join("") : `<p class="empty-state">Não há colaboradores cadastrados para Extrusão nesta equipe.</p>`;
   };
 
-  /* ---------- Ações ---------- */
+  /* ---------- Ações da fila ---------- */
   const refresh = () => { saveMachineSettings(); renderAll(); };
 
   function move(sc, id, d) {
-    const p = CFG[sc].prio(), ids = [...CFG[sc].ids()].sort((a, b) => p[a] - p[b]);
-    const i = ids.indexOf(id), j = i + d;
-    if (j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-    ids.forEach((x, k) => p[x] = k + 1);
+    const us = sortedUnits(sc), i = us.findIndex(u => u.includes(id)), j = i + d;
+    if (i < 0 || j < 0 || j >= us.length) return;
+    [us[i], us[j]] = [us[j], us[i]];
+    setOrder(sc, us);
   }
 
-  // Testa todos os conjuntos de máquinas e coloca no topo da fila o maior conjunto que roda ao mesmo tempo
+  function toTop(sc, id) {
+    const us = sortedUnits(sc), i = us.findIndex(u => u.includes(id));
+    if (i <= 0) return;
+    us.unshift(us.splice(i, 1)[0]);
+    setOrder(sc, us);
+  }
+
+  function dropOn(sc, fromId, toId) {
+    const us = sortedUnits(sc);
+    const i = us.findIndex(u => u.includes(fromId)), j = us.findIndex(u => u.includes(toId));
+    if (i < 0 || j < 0 || i === j) return;
+    const [u] = us.splice(i, 1);
+    us.splice(j, 0, u);
+    setOrder(sc, us);
+  }
+
+  // Testa todos os conjuntos de máquinas (pares contam como um bloco) e põe no topo
+  // da fila o maior conjunto que roda ao mesmo tempo
   function optimize(sc) {
     const C = CFG[sc], ids = C.ids(), mode = C.mode(), p = C.prio(), saved = { ...mode };
-    const cand = ids.filter(i => saved[i] !== "off");
+    const cand = unitsOf(sc).filter(u => u.every(i => saved[i] !== "off"));
     let best = [], bestScore = -1;
     for (let mask = 1; mask < (1 << cand.length); mask++) {
-      const sel = cand.filter((_, k) => (mask >> k) & 1);
-      if (sel.length < best.length) continue;
-      ids.forEach(i => mode[i] = sel.includes(i) ? "on" : "off");
-      if (runSim(selectedTeam, sc).run === sel.length) {
-        const score = sel.length * 1000 - sel.reduce((a, i) => a + p[i], 0);
-        if (score > bestScore) { best = sel; bestScore = score; }
+      const flat = cand.filter((_, k) => (mask >> k) & 1).flat();
+      if (flat.length < best.length) continue;
+      ids.forEach(i => { mode[i] = flat.includes(i) ? "on" : "off"; });
+      if (runSim(selectedTeam, sc).run === flat.length) {
+        const score = flat.length * 1000 - flat.reduce((a, i) => a + p[i], 0);
+        if (score > bestScore) { best = flat; bestScore = score; }
       }
     }
     Object.assign(mode, saved);
-    const cur = [...ids].sort((a, b) => p[a] - p[b]);
-    [...cur.filter(i => best.includes(i)), ...cur.filter(i => !best.includes(i))].forEach((i, k) => p[i] = k + 1);
+    const us = sortedUnits(sc);
+    setOrder(sc, [...us.filter(u => best.includes(u[0])), ...us.filter(u => !best.includes(u[0]))]);
   }
 
   function resumoTexto() {
@@ -332,9 +428,10 @@
     if (b && !b.disabled) {
       const { act, sc } = b.dataset, id = Number(b.dataset.id), mode = CFG[sc].mode();
       if (act === "up" || act === "down") move(sc, id, act === "up" ? -1 : 1);
-      else if (act === "pin") mode[id] = mode[id] === "on" ? "auto" : "on";
-      else if (act === "stop") mode[id] = mode[id] === "off" ? "auto" : "off";
-      else if (act === "cycle") mode[id] = nextMode(mode[id]);
+      else if (act === "top") toTop(sc, id);
+      else if (act === "pin") setMode(sc, id, mode[id] === "on" ? "auto" : "on");
+      else if (act === "stop") setMode(sc, id, mode[id] === "off" ? "auto" : "off");
+      else if (act === "cycle") setMode(sc, id, nextMode(mode[id]));
       else if (act === "optimize") optimize(sc);
       return refresh();
     }
@@ -357,11 +454,43 @@
     if (s) { machinePackers[Number(s.dataset.packers)] = Number(s.value); refresh(); }
   });
 
+  /* ---------- Arrastar e soltar na fila ---------- */
+  let dragId = null;
+  const rowOf = ev => ev.target.closest?.(".q-row[draggable]");
+  const clearDrag = () => $$(".q-row.dragging, .q-row.drop-target").forEach(x => x.classList.remove("dragging", "drop-target"));
+
+  document.addEventListener("dragstart", ev => {
+    const row = rowOf(ev);
+    if (!row) return;
+    dragId = Number(row.dataset.unit);
+    row.classList.add("dragging");
+    ev.dataTransfer.effectAllowed = "move";
+    ev.dataTransfer.setData("text/plain", String(dragId));
+  });
+  document.addEventListener("dragover", ev => {
+    const row = rowOf(ev);
+    if (!row || dragId == null) return;
+    ev.preventDefault();
+    $$(".q-row.drop-target").forEach(x => x !== row && x.classList.remove("drop-target"));
+    row.classList.add("drop-target");
+  });
+  document.addEventListener("drop", ev => {
+    const row = rowOf(ev);
+    if (!row || dragId == null) return;
+    ev.preventDefault();
+    const from = dragId;
+    dragId = null;
+    dropOn(row.dataset.sc, from, Number(row.dataset.unit));
+    refresh();
+  });
+  document.addEventListener("dragend", () => { dragId = null; clearDrag(); });
+
   // Ponte para o nuvem.js
   window.SIM = {
     faltas,
     ext: () => ({ prio: extPrio, mode: extMode }),
-    setExt: (p, m) => { extPrio = { ...extPrio, ...p }; extMode = { ...extMode, ...m }; }
+    setExt: (p, m) => { extPrio = { ...extPrio, ...p }; extMode = { ...extMode, ...m }; },
+    norm: normAll
   };
 
   document.addEventListener("DOMContentLoaded", () => {

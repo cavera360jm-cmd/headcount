@@ -1,10 +1,9 @@
 /* ============================================================
    nuvem.js — liga o simulador ao Supabase
    Carregar DEPOIS do app.js e do melhorias.js.
-   Faz: login (@ajover.com), carrega equipes do banco,
-   compartilha faltas do dia, prioridades/modos entre todos
-   (tempo real) e grava no banco: adicionar, editar e excluir
-   colaboradores e salvar setores.
+   Faz: login, carrega equipes do banco, compartilha faltas do dia,
+   prioridades/modos entre todos (tempo real) e grava no banco:
+   adicionar, editar e excluir colaboradores e salvar setores.
    ============================================================ */
 "use strict";
 const SUPABASE_URL = "https://igxhrsiqrgveqxxcytuf.supabase.co";
@@ -18,51 +17,121 @@ const SUPABASE_KEY = "sb_publishable_jz5XQpPvFUI42P-lxVWEyQ_zjLuS8g_";        //
   const cfg = {};
 
   /* ---------- Login ---------- */
+  const ICON_MAIL = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>`;
+  const ICON_LOCK = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
+  const ICON_EYE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
+
+  function mensagemErro(error) {
+    const msg = String(error?.message || "").toLowerCase();
+    if (msg.includes("invalid login")) return "E-mail ou senha incorretos. Confira os dados e tente de novo.";
+    if (msg.includes("email not confirmed")) return "Seu e-mail ainda não foi confirmado. Fale com o administrador.";
+    if (msg.includes("rate") || error?.status === 429) return "Muitas tentativas. Aguarde um minuto e tente de novo.";
+    if (msg.includes("fetch") || msg.includes("network")) return "Sem conexão com o servidor. Verifique sua internet.";
+    return "Não foi possível entrar. Tente novamente.";
+  }
+
   async function garantirLogin() {
-    const { data: { session } } = await sb.auth.getSession();
+    const session = (await sb.auth.getSession()).data.session;
     if (session) {
       const email = (session.user?.email || "").toLowerCase();
-      if (!email.endsWith("@ajover.com")) {
-        await sb.auth.signOut();
-        alert("Acesso restrito a e-mails @ajover.com");
-        location.reload();
-        return;
-      }
+      if (email.endsWith("@ajover.com")) return;
+      await sb.auth.signOut();
+      alert("Acesso restrito a e-mails @ajover.com");
+      location.reload();
       return;
     }
-
     await new Promise(ok => {
       const d = document.createElement("div");
-      d.style.cssText = "position:fixed;inset:0;z-index:2000;display:grid;place-items:center;background:rgba(5,28,47,.78)";
+      d.className = "login-overlay";
       d.innerHTML = `
-        <form style="background:#fff;padding:26px;border-radius:14px;display:grid;gap:10px;width:min(340px,90vw)">
-          <b style="font-size:16px;color:#173b59">Entrar · Gestão de Mão de Obra</b>
-          <input name="e" type="email" placeholder="E-mail @ajover.com" required
-                 style="padding:10px;border:1px solid #d4dfe7;border-radius:8px">
-          <input name="s" type="password" placeholder="Senha" required
-                 style="padding:10px;border:1px solid #d4dfe7;border-radius:8px">
-          <small class="err" style="color:#a23d3d"></small>
-          <button class="btn btn-primary">Entrar</button>
+        <div class="login-glow" aria-hidden="true"></div>
+        <form class="login-card" novalidate>
+          <div class="login-brand">
+            <img src="assets/logo-darnel.png" alt="Darnel" onerror="this.remove()">
+          </div>
+          <h2>Gestão de mão de obra</h2>
+          <p class="login-sub">Entre para acompanhar equipes, faltas e máquinas do turno.</p>
+
+          <label class="login-field">
+            <span>E-mail corporativo</span>
+            <div class="login-input">${ICON_MAIL}
+              <input name="e" type="email" placeholder="nome@empresa.com.br" autocomplete="username" required autofocus>
+            </div>
+          </label>
+
+          <label class="login-field">
+            <span>Senha</span>
+            <div class="login-input">${ICON_LOCK}
+              <input name="s" type="password" placeholder="Sua senha" autocomplete="current-password" required>
+              <button type="button" class="login-eye" aria-label="Mostrar senha" title="Mostrar ou ocultar senha">${ICON_EYE}</button>
+            </div>
+          </label>
+
+          <div class="login-err" role="alert" aria-live="polite"></div>
+
+          <button class="login-btn" type="submit">
+            <span class="login-btn-text">Entrar</span>
+            <span class="login-spinner" aria-hidden="true"></span>
+          </button>
+          <small class="login-foot">Acesso restrito a colaboradores autorizados.</small>
         </form>`;
       document.body.append(d);
 
-      d.querySelector("form").onsubmit = async ev => {
-        ev.preventDefault();
-        const f = ev.target;
-        const email = f.e.value.trim().toLowerCase();
+      const form = d.querySelector("form");
+      const err = d.querySelector(".login-err");
+      const btn = d.querySelector(".login-btn");
+      const eye = d.querySelector(".login-eye");
+      const senha = form.querySelector('input[name="s"]');
 
-        if (!email.endsWith("@ajover.com")) {
-          d.querySelector(".err").textContent = "Use um e-mail @ajover.com.";
-          return;
-        }
 
-        const r = await sb.auth.signInWithPassword({ email, password: f.s.value });
-        if (r.error) {
-          d.querySelector(".err").textContent = "E-mail ou senha inválidos.";
-          return;
+      eye.onclick = () => {
+        const mostrar = senha.type === "password";
+        senha.type = mostrar ? "text" : "password";
+        eye.classList.toggle("on", mostrar);
+        eye.setAttribute("aria-label", mostrar ? "Ocultar senha" : "Mostrar senha");
+      };
+
+      const falhar = texto => {
+        err.textContent = texto;
+        form.classList.remove("shake");
+        void form.offsetWidth; // reinicia a animação
+        form.classList.add("shake");
+      };
+
+      form.onsubmit = async ev => {
+    ev.preventDefault();
+
+    const emailInput = form.querySelector('input[name="e"]');
+    const senhaInput = form.querySelector('input[name="s"]');
+
+    err.textContent = "";
+
+    const email = emailInput.value.trim();
+    const pass = senhaInput.value;
+
+    if (!email.toLowerCase().endsWith("@ajover.com")) {
+        return falhar("Use um e-mail @ajover.com.");
+    }
+
+    if (!email || !pass) {
+        return falhar("Preencha o e-mail e a senha.");
+    }
+
+        btn.disabled = true;
+        btn.classList.add("loading");
+        try {
+          const r = await sb.auth.signInWithPassword({ email, password: pass });
+          if (r.error) { falhar(mensagemErro(r.error)); return; }
+          d.classList.add("saindo");
+          setTimeout(() => d.remove(), 300);
+          ok();
+        } catch (e) {
+          console.warn(e);
+          falhar(mensagemErro(e));
+        } finally {
+          btn.disabled = false;
+          btn.classList.remove("loading");
         }
-        d.remove();
-        ok();
       };
     });
   }
@@ -124,6 +193,7 @@ const SUPABASE_KEY = "sb_publishable_jz5XQpPvFUI42P-lxVWEyQ_zjLuS8g_";        //
       machinePackers = { ...machinePackers, ...t.embaladores };
     }
     if (e) SIM.setExt(e.prioridades, e.modos);
+    SIM.norm(); // mantém TF 6 e TF 7 juntas mesmo com dados antigos da nuvem
   };
 
   /* ---------- Escrita das faltas e prioridades (chamada pelo melhorias.js) ---------- */
@@ -154,7 +224,6 @@ const SUPABASE_KEY = "sb_publishable_jz5XQpPvFUI42P-lxVWEyQ_zjLuS8g_";        //
   }
 
   // Envolve o openAddModal: guarda o id e corrige o botão "+ Adicionar"
-  // (o app.js original passa o evento do clique como se fosse um colaborador)
   const baseOpen = window.openAddModal;
   window.openAddModal = function (emp = null, si = null, ei = null) {
     if (emp instanceof Event) emp = null;
@@ -287,18 +356,4 @@ const SUPABASE_KEY = "sb_publishable_jz5XQpPvFUI42P-lxVWEyQ_zjLuS8g_";        //
       });
     }
   });
-
-  // Verifica a cada 5 minutos se a sessão ainda é válida e do domínio correto
-  setInterval(async () => {
-    const { data: { session } } = await sb.auth.getSession();
-    if (!session) {
-      location.reload();
-      return;
-    }
-    const email = session.user?.email?.toLowerCase() || "";
-    if (!email.endsWith("@ajover.com")) {
-      await sb.auth.signOut();
-      location.reload();
-    }
-  }, 5 * 60 * 1000);
 })();

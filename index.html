@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -6,46 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#07569b">
   <title>Darnel | Gestão de Mão de Obra</title>
-<link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="melhorias.css">   <!-- adicionar -->
+  <link rel="icon" type="image/png" href="assets/logo-darnel.png">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="melhorias.css">
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand-lockup">
-          <div class="brand-symbol">D</div>
-          <div class="brand-copy">
-            <span class="brand-name">DARNEL</span>
-            <span class="brand-divider"></span>
-            <span class="brand-app">GESTÃO INDUSTRIAL</span>
+          <img class="brand-logo" src="assets/logo-darnel.png" alt="Darnel">
+          <span class="brand-divider" aria-hidden="true"></span>
+          <div class="header-title">
+            <h1>Gestão de Mão de Obra</h1>
+            <p>Planejamento operacional · Extrusão e Termoformagem</p>
           </div>
         </div>
-        <div class="header-title">
-          <h1>Gestão de Mão de Obra</h1>
-          <p>Planejamento operacional · Extrusão e Termoformagem</p>
-        </div>
         <div class="header-tools">
+          <div class="date-box">
+            <span>Data de conferência</span>
+            <strong id="data-conferencia">Carregando...</strong>
+          </div>
 
-    <div class="date-box">
-        <span>DATA DE CONFERÊNCIA</span>
-        <strong id="data-conferencia">Carregando...</strong>
-    </div>
-
-    <button class="btn btn-header" id="export-json-btn" type="button">
-        Exportar JSON
-    </button>
-
-    <label class="btn btn-header" for="import-json-input" style="display: none;">
-        Importar JSON
-    </label>
-
-    <button class="btn btn-header" id="logout-btn" type="button">
-        Sair
-    </button>
-
-    <input type="file" id="import-json-input" accept=".json,application/json" hidden>
-</div>
+          <button class="btn btn-header btn-logout" id="logout-btn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="m10 17-5-5 5-5M5 12h12"/></svg>
+            Sair
+          </button>
+        </div>
       </div>
     </header>
 
@@ -56,7 +42,7 @@
           <h2>Painel de controle operacional</h2>
           <p>Visão do quadro nominal, mão de obra disponível e programação das máquinas por equipe.</p>
         </div>
-        <div class="live-indicator"><span></span> Dados locais na nuvem - Supabase</div>
+        <div class="live-indicator"><span></span> Dados sincronizados em nuvem</div>
       </section>
 
       <nav class="tabs" aria-label="Navegação principal">
@@ -157,7 +143,7 @@
           <div>
             <span class="eyebrow">TERMOFORMAGEM</span>
             <h2>Configuração e status das máquinas</h2>
-            <p>Edite prioridade, quantidade de embaladores e status operacional. As alterações ficam salvas neste navegador por equipe.</p>
+            <p>Edite a fila de prioridade, a quantidade de embaladores e o status operacional. As alterações são sincronizadas em nuvem por equipe.</p>
           </div>
           <span class="count-tag">10 MÁQUINAS</span>
         </div>
@@ -280,9 +266,12 @@
           <div>
             <span class="eyebrow">CADASTRO E CONSULTA</span>
             <h2>Gestão de equipes</h2>
-            <p>Edite gestores, metas, totais por turno e cadastros de colaboradores. Exporte o JSON para persistir as alterações.</p>
+            <p>Edite gestores, metas, totais por turno e cadastros de colaboradores. As alterações são sincronizadas em nuvem.</p>
           </div>
-          <button class="btn btn-primary" id="add-colab-btn" type="button">+ Adicionar colaborador</button>
+          <button class="btn btn-primary" id="add-colab-btn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            Adicionar colaborador
+          </button>
         </div>
 
         <section class="panel team-panel">
@@ -316,9 +305,11 @@
     </main>
 
     <footer class="footer">
-      <span>DARNEL</span>
-      <span>Gestão Industrial · Planejamento de Mão de Obra</span>
-      <span>Uso interno</span>
+      <div class="footer-brand">
+        <img src="assets/logo-darnel.png" alt="Darnel">
+        <span>Gestão Industrial · Planejamento de Mão de Obra</span>
+      </div>
+      <span>Fábrica Brasil · Curitiba · Uso interno</span>
     </footer>
   </div>
 
@@ -383,8 +374,8 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="app.js"></script>
-<script src="melhorias.js"></script>
-<script src="nuvem.js"></script>
+  <script src="app.js"></script>
+  <script src="melhorias.js"></script>
+  <script src="nuvem.js"></script>
 </body>
 </html>
